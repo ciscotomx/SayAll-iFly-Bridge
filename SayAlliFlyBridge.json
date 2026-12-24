@@ -1,0 +1,53 @@
+{
+  "ConfigVersion": 2,
+  "HoldSyncMode": true,
+  "EnableSwitchHotkeys": true,
+  "Targets": [
+    {
+      "Label": "Antigravity 网页",
+      "IsBrowser": true,
+      "Processes": [
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "vivaldi",
+        "opera",
+        "arc",
+        "360chrome",
+        "qqbrowser"
+      ],
+      "Keywords": [
+        "Antigravity"
+      ]
+    },
+    {
+      "Label": "DeepSeek 网页",
+      "IsBrowser": true,
+      "Processes": [
+        "msedge",
+        "chrome",
+        "firefox",
+        "brave",
+        "vivaldi",
+        "opera",
+        "arc",
+        "360chrome",
+        "qqbrowser"
+      ],
+      "Keywords": [
+        "DSH",
+        "DeepSeek Harness",
+        "DeepSeek"
+      ]
+    },
+    {
+      "Label": "Antigravity 应用",
+      "IsBrowser": false,
+      "Processes": [
+        "Antigravity"
+      ],
+      "Keywords": []
+    }
+  ]
+}
