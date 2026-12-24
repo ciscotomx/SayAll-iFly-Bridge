@@ -46,7 +46,7 @@
 
 ```json
 {
-  "ConfigVersion": 2,
+  "ConfigVersion": 3,
   "HoldSyncMode": true,
   "EnableSwitchHotkeys": true,
   "Targets": [
@@ -66,6 +66,12 @@
       "Label": "Antigravity 应用",
       "IsBrowser": false,
       "Processes": ["Antigravity"],
+      "Keywords": []
+    },
+    {
+      "Label": "OpenCode 应用",
+      "IsBrowser": false,
+      "Processes": ["opencode-desktop", "opencode"],
       "Keywords": []
     }
   ]

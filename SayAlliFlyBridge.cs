@@ -29,7 +29,7 @@ namespace SayAlliFlyBridge
     [DataContract]
     internal sealed class BridgeConfig
     {
-        [DataMember(Order = 0)] public int ConfigVersion = 2;
+        [DataMember(Order = 0)] public int ConfigVersion = 3;
         [DataMember(Order = 1)] public bool HoldSyncMode = true;
         [DataMember(Order = 2)] public bool EnableSwitchHotkeys = true;
         [DataMember(Order = 3)] public SwitchTarget[] Targets = null;
@@ -68,6 +68,13 @@ namespace SayAlliFlyBridge
                     IsBrowser = false,
                     Processes = new[] { "Antigravity" },
                     Keywords = new string[0]
+                },
+                new SwitchTarget
+                {
+                    Label = "OpenCode 应用",
+                    IsBrowser = false,
+                    Processes = new[] { "opencode-desktop", "opencode" },
+                    Keywords = new string[0]
                 }
             };
         }
@@ -95,12 +102,46 @@ namespace SayAlliFlyBridge
 
             if (loaded != null)
             {
-                if (loaded.ConfigVersion < 2 || loaded.Targets == null || loaded.Targets.Length == 0)
+                if (loaded.ConfigVersion < 3 || loaded.Targets == null || loaded.Targets.Length == 0)
                 {
-                    loaded.ConfigVersion = 2;
-                    loaded.HoldSyncMode = true;
-                    loaded.EnableSwitchHotkeys = true;
-                    loaded.Targets = CreateDefaultTargets();
+                    loaded.ConfigVersion = 3;
+                    if (loaded.Targets == null || loaded.Targets.Length == 0)
+                    {
+                        loaded.HoldSyncMode = true;
+                        loaded.EnableSwitchHotkeys = true;
+                        loaded.Targets = CreateDefaultTargets();
+                    }
+                    else
+                    {
+                        bool hasOpenCode = false;
+                        foreach (var t in loaded.Targets)
+                        {
+                            if (t.Processes != null)
+                            {
+                                foreach (var p in t.Processes)
+                                {
+                                    if (string.Equals(p, "opencode-desktop", StringComparison.OrdinalIgnoreCase) ||
+                                        string.Equals(p, "opencode", StringComparison.OrdinalIgnoreCase))
+                                    {
+                                        hasOpenCode = true;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                        if (!hasOpenCode)
+                        {
+                            var list = new List<SwitchTarget>(loaded.Targets);
+                            list.Add(new SwitchTarget
+                            {
+                                Label = "OpenCode 应用",
+                                IsBrowser = false,
+                                Processes = new[] { "opencode-desktop", "opencode" },
+                                Keywords = new string[0]
+                            });
+                            loaded.Targets = list.ToArray();
+                        }
+                    }
                     needResave = true;
                 }
                 loaded.Normalize();
@@ -110,7 +151,7 @@ namespace SayAlliFlyBridge
 
             var def = new BridgeConfig
             {
-                ConfigVersion = 2,
+                ConfigVersion = 3,
                 HoldSyncMode = true,
                 EnableSwitchHotkeys = true,
                 Targets = CreateDefaultTargets()
@@ -1260,7 +1301,7 @@ namespace SayAlliFlyBridge
         private static bool HasInputNameHint(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
-            string[] hints = { "message", "input", "发消息", "创建任务", "输入", "ask", "prompt", "chat", "send", "对话" };
+            string[] hints = { "message", "input", "发消息", "创建任务", "输入", "提示词", "ask", "prompt", "chat", "send", "对话" };
             foreach (var h in hints)
             {
                 if (name.IndexOf(h, StringComparison.OrdinalIgnoreCase) >= 0) return true;
