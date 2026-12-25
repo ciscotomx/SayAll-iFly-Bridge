@@ -8,7 +8,10 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Runtime.Serialization;
 using System.Runtime.Serialization.Json;
+using System.Security;
+using System.Security.Principal;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Windows;
 using System.Windows.Automation;
@@ -199,6 +202,7 @@ namespace SayAlliFlyBridge
         private const string AppName = "SayAlliFlyBridge";
         private const string MutexName = "Local\\SayAlliFlyBridge_SingleInstance";
         private const string RunKeyPath = @"Software\Microsoft\Windows\CurrentVersion\Run";
+        internal const string IFlyTaskName = "iFlyVoiceAutoStart";
 
         [DllImport("user32.dll")]
         private static extern bool SetProcessDPIAware();
@@ -258,6 +262,280 @@ namespace SayAlliFlyBridge
                 {
                     key.DeleteValue(AppName, false);
                 }
+            }
+        }
+
+        internal static bool IsRunningAsAdmin()
+        {
+            try
+            {
+                using (var id = WindowsIdentity.GetCurrent())
+                {
+                    var principal = new WindowsPrincipal(id);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static string FindIFlyVoicePath()
+        {
+            try
+            {
+                string commonAppData = Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData);
+                string cfgXml = Path.Combine(commonAppData, @"iFly Info Tek\iFlyIME\iflyImeCfg.xml");
+                if (File.Exists(cfgXml))
+                {
+                    string text = File.ReadAllText(cfgXml, Encoding.Default);
+                    var m = Regex.Match(text, @"<installPath_ver2>\s*([^<]+?)\s*</installPath_ver2>", RegexOptions.IgnoreCase);
+                    if (m.Success)
+                    {
+                        string candidate = Path.Combine(m.Groups[1].Value.Trim(), "iFlyVoice.exe");
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            string[] regPaths =
+            {
+                @"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\iFlyIME",
+                @"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\iFlyIME"
+            };
+            foreach (var rp in regPaths)
+            {
+                try
+                {
+                    using (var key = Registry.LocalMachine.OpenSubKey(rp, false))
+                    {
+                        if (key == null) continue;
+                        string loc = key.GetValue("InstallLocation") as string;
+                        if (!string.IsNullOrEmpty(loc))
+                        {
+                            string candidate = Path.Combine(loc.Trim(), "iFlyVoice.exe");
+                            if (File.Exists(candidate)) return candidate;
+                        }
+                        string icon = key.GetValue("DisplayIcon") as string;
+                        if (!string.IsNullOrEmpty(icon))
+                        {
+                            string dir = Path.GetDirectoryName(icon.Trim().Trim('"'));
+                            if (!string.IsNullOrEmpty(dir))
+                            {
+                                string candidate = Path.Combine(dir, "iFlyVoice.exe");
+                                if (File.Exists(candidate)) return candidate;
+                            }
+                        }
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            string[] progRoots =
+            {
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86),
+                Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles)
+            };
+            foreach (var root in progRoots)
+            {
+                try
+                {
+                    if (string.IsNullOrEmpty(root)) continue;
+                    string baseDir = Path.Combine(root, @"iFlytek\iFlyIME");
+                    if (!Directory.Exists(baseDir)) continue;
+                    var dirs = Directory.GetDirectories(baseDir);
+                    Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+                    for (int i = dirs.Length - 1; i >= 0; i--)
+                    {
+                        string candidate = Path.Combine(dirs[i], "iFlyVoice.exe");
+                        if (File.Exists(candidate)) return candidate;
+                    }
+                }
+                catch
+                {
+                }
+            }
+
+            return null;
+        }
+
+        internal static bool IsIFlyVoiceAutoStartEnabled()
+        {
+            try
+            {
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "schtasks.exe",
+                    Arguments = "/Query /TN \"" + IFlyTaskName + "\"",
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true
+                };
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null) return false;
+                    p.WaitForExit(3000);
+                    return p.ExitCode == 0;
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        internal static bool SetIFlyVoiceAutoStart(bool enable, out string errorMsg)
+        {
+            errorMsg = null;
+            string tempXml = null;
+            try
+            {
+                if (enable)
+                {
+                    string exePath = FindIFlyVoicePath();
+                    if (string.IsNullOrEmpty(exePath))
+                    {
+                        errorMsg = "未在本机检测到讯飞输入法语音模块 (iFlyVoice.exe)。";
+                        return false;
+                    }
+
+                    string workDir = Path.GetDirectoryName(exePath) ?? "";
+                    string userSid;
+                    string userName;
+                    using (var id = WindowsIdentity.GetCurrent())
+                    {
+                        userSid = id.User != null ? id.User.Value : id.Name;
+                        userName = id.Name;
+                    }
+
+                    string xml = string.Format(
+                        "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\r\n" +
+                        "<Task version=\"1.3\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\r\n" +
+                        "  <RegistrationInfo>\r\n" +
+                        "    <URI>\\{0}</URI>\r\n" +
+                        "  </RegistrationInfo>\r\n" +
+                        "  <Principals>\r\n" +
+                        "    <Principal id=\"Author\">\r\n" +
+                        "      <UserId>{1}</UserId>\r\n" +
+                        "      <LogonType>InteractiveToken</LogonType>\r\n" +
+                        "      <RunLevel>HighestAvailable</RunLevel>\r\n" +
+                        "    </Principal>\r\n" +
+                        "  </Principals>\r\n" +
+                        "  <Settings>\r\n" +
+                        "    <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>\r\n" +
+                        "    <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\r\n" +
+                        "    <ExecutionTimeLimit>PT0S</ExecutionTimeLimit>\r\n" +
+                        "    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\r\n" +
+                        "    <UseUnifiedSchedulingEngine>true</UseUnifiedSchedulingEngine>\r\n" +
+                        "  </Settings>\r\n" +
+                        "  <Triggers>\r\n" +
+                        "    <LogonTrigger>\r\n" +
+                        "      <Enabled>true</Enabled>\r\n" +
+                        "      <Delay>PT10S</Delay>\r\n" +
+                        "      <UserId>{2}</UserId>\r\n" +
+                        "    </LogonTrigger>\r\n" +
+                        "  </Triggers>\r\n" +
+                        "  <Actions Context=\"Author\">\r\n" +
+                        "    <Exec>\r\n" +
+                        "      <Command>{3}</Command>\r\n" +
+                        "      <WorkingDirectory>{4}</WorkingDirectory>\r\n" +
+                        "    </Exec>\r\n" +
+                        "  </Actions>\r\n" +
+                        "</Task>\r\n",
+                        SecurityElement.Escape(IFlyTaskName),
+                        SecurityElement.Escape(userSid),
+                        SecurityElement.Escape(userName),
+                        SecurityElement.Escape(exePath),
+                        SecurityElement.Escape(workDir));
+
+                    tempXml = Path.Combine(Path.GetTempPath(), "iFlyVoiceAutoStart_" + Guid.NewGuid().ToString("N") + ".xml");
+                    File.WriteAllText(tempXml, xml, Encoding.Unicode);
+
+                    if (!RunSchtasks("/Create /TN \"" + IFlyTaskName + "\" /XML \"" + tempXml + "\" /F", true, out errorMsg))
+                    {
+                        return false;
+                    }
+
+                    if (Process.GetProcessesByName("iFlyVoice").Length == 0)
+                    {
+                        string ignore;
+                        RunSchtasks("/Run /TN \"" + IFlyTaskName + "\"", false, out ignore);
+                    }
+                    return true;
+                }
+                else
+                {
+                    return RunSchtasks("/Delete /TN \"" + IFlyTaskName + "\" /F", true, out errorMsg);
+                }
+            }
+            catch (Exception ex)
+            {
+                errorMsg = ex.Message;
+                return false;
+            }
+            finally
+            {
+                if (!string.IsNullOrEmpty(tempXml))
+                {
+                    try { File.Delete(tempXml); } catch { }
+                }
+            }
+        }
+
+        private static bool RunSchtasks(string args, bool needAdmin, out string errorMsg)
+        {
+            errorMsg = null;
+            try
+            {
+                bool elevate = needAdmin && !IsRunningAsAdmin();
+                var psi = new ProcessStartInfo
+                {
+                    FileName = "schtasks.exe",
+                    Arguments = args,
+                    UseShellExecute = elevate,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                };
+                if (elevate)
+                {
+                    psi.Verb = "runas";
+                }
+                else
+                {
+                    psi.CreateNoWindow = true;
+                }
+
+                using (var p = Process.Start(psi))
+                {
+                    if (p == null)
+                    {
+                        errorMsg = "无法启动 schtasks.exe。";
+                        return false;
+                    }
+                    p.WaitForExit(15000);
+                    if (p.ExitCode != 0)
+                    {
+                        errorMsg = "计划任务命令返回错误码：" + p.ExitCode;
+                        return false;
+                    }
+                    return true;
+                }
+            }
+            catch (System.ComponentModel.Win32Exception wex)
+            {
+                if (wex.NativeErrorCode == 1223)
+                {
+                    errorMsg = "已取消管理员授权。";
+                    return false;
+                }
+                errorMsg = wex.Message;
+                return false;
             }
         }
     }
@@ -447,6 +725,7 @@ namespace SayAlliFlyBridge
         private readonly ToolStripMenuItem _holdModeItem;
         private readonly ToolStripMenuItem _toggleModeItem;
         private readonly ToolStripMenuItem _autoStartItem;
+        private readonly ToolStripMenuItem _iFlyAutoStartItem;
         private readonly List<ToolStripMenuItem> _targetMenuItems = new List<ToolStripMenuItem>();
 
         private readonly LowLevelKeyboardProc _hookProc;
@@ -476,9 +755,15 @@ namespace SayAlliFlyBridge
             _holdModeItem = new ToolStripMenuItem("按住说话模式（按下/松开各触发 F10）", null, OnSelectHoldMode) { Checked = _config.HoldSyncMode };
             _toggleModeItem = new ToolStripMenuItem("单次切换模式（仅按下触发 F10）", null, OnSelectToggleMode) { Checked = !_config.HoldSyncMode };
             _pauseItem = new ToolStripMenuItem("暂停全部桥接", null, OnTogglePause);
-            _autoStartItem = new ToolStripMenuItem("开机自启", null, OnToggleAutoStart) { Checked = Program.IsAutoStartEnabled() };
+            _autoStartItem = new ToolStripMenuItem("开机自启本桥接程序", null, OnToggleAutoStart) { Checked = Program.IsAutoStartEnabled() };
+            _iFlyAutoStartItem = new ToolStripMenuItem("开机静默自启 讯飞语音 (免UAC弹窗)", null, OnToggleIFlyAutoStart) { Checked = Program.IsIFlyVoiceAutoStartEnabled() };
 
             _menu = new ContextMenuStrip();
+            _menu.Opening += (s, e) =>
+            {
+                _autoStartItem.Checked = Program.IsAutoStartEnabled();
+                _iFlyAutoStartItem.Checked = Program.IsIFlyVoiceAutoStartEnabled();
+            };
             RebuildMenu();
             _uiContext = SynchronizationContext.Current ?? new WindowsFormsSynchronizationContext();
 
@@ -685,6 +970,7 @@ namespace SayAlliFlyBridge
             _menu.Items.Add(new ToolStripMenuItem("重新加载配置", null, OnReloadConfig));
             _menu.Items.Add(_pauseItem);
             _menu.Items.Add(_autoStartItem);
+            _menu.Items.Add(_iFlyAutoStartItem);
             _menu.Items.Add(new ToolStripSeparator());
             _menu.Items.Add(new ToolStripMenuItem("退出", null, OnExit));
         }
@@ -1401,7 +1687,39 @@ namespace SayAlliFlyBridge
         {
             bool next = !_autoStartItem.Checked;
             Program.SetAutoStart(next);
-            _autoStartItem.Checked = Program.IsAutoStartEnabled();
+            bool enabled = Program.IsAutoStartEnabled();
+            _autoStartItem.Checked = enabled;
+
+            if (enabled && !Program.IsIFlyVoiceAutoStartEnabled() && !string.IsNullOrEmpty(Program.FindIFlyVoicePath()))
+            {
+                var ans = System.Windows.Forms.MessageBox.Show(
+                    "检测到本机安装了讯飞语音输入法 (iFlyVoice.exe)。\n\n" +
+                    "是否同时开启「开机静默自启 讯飞语音 (免UAC弹窗)」？\n" +
+                    "（仅需现在点一次“是”授予管理员权限，以后每次开机自动就绪，不再弹两次确认框，且首次按语音键即可直接识别）",
+                    "SayAll 桥接",
+                    MessageBoxButtons.YesNo,
+                    MessageBoxIcon.Question);
+                if (ans == DialogResult.Yes)
+                {
+                    string err;
+                    if (!Program.SetIFlyVoiceAutoStart(true, out err) && !string.IsNullOrEmpty(err))
+                    {
+                        System.Windows.Forms.MessageBox.Show(err, "SayAll 桥接", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    }
+                    _iFlyAutoStartItem.Checked = Program.IsIFlyVoiceAutoStartEnabled();
+                }
+            }
+        }
+
+        private void OnToggleIFlyAutoStart(object sender, EventArgs e)
+        {
+            bool next = !_iFlyAutoStartItem.Checked;
+            string err;
+            if (!Program.SetIFlyVoiceAutoStart(next, out err) && !string.IsNullOrEmpty(err))
+            {
+                System.Windows.Forms.MessageBox.Show(err, "SayAll 桥接", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+            }
+            _iFlyAutoStartItem.Checked = Program.IsIFlyVoiceAutoStartEnabled();
         }
 
         private void OnExit(object sender, EventArgs e)
